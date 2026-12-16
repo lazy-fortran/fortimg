@@ -6,17 +6,20 @@ module fortimg
     use fortimg_png, only: png_decode, png_encode, is_png
     use fortimg_jpeg, only: jpeg_decode, jpeg_exif_orientation, is_jpeg
     use fortimg_jpeg_encode, only: jpeg_encode
+    use fortimg_metafile, only: is_emf, is_wmf, metafile_decode
     implicit none
     private
     public :: image_t, image_convert, image_orient, image_decode
     public :: png_decode, png_encode, is_png, jpeg_decode, jpeg_encode, jpeg_exif_orientation, is_jpeg
     public :: IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT, IMG_ERR_UNSUPPORTED
+    public :: is_emf, is_wmf, metafile_decode
 
 contains
 
     subroutine image_decode(bytes, img, status, upright)
-        !! A PNG or JPEG file by its signature. With `upright`, a JPEG's EXIF
-        !! orientation is applied, so the image is as a viewer shows it.
+        !! A PNG, JPEG, EMF or WMF file by its signature. With `upright`, a
+        !! JPEG's EXIF orientation is applied, so the image is as a viewer
+        !! shows it. Metafiles are drawn at most 1024 pixels on their longer side.
         integer(int8), intent(in) :: bytes(:)
         type(image_t), intent(out) :: img
         integer, intent(out) :: status
@@ -29,6 +32,8 @@ contains
             if (present(upright)) then
                 if (upright) call image_orient(img, jpeg_exif_orientation(bytes))
             end if
+        else if (is_emf(bytes) .or. is_wmf(bytes)) then
+            call metafile_decode(bytes, img, status)
         else
             status = IMG_ERR_FORMAT
         end if
