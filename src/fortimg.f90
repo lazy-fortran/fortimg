@@ -1,5 +1,6 @@
 module fortimg
-    !! PNG and JPEG images in Fortran: decoding both, encoding both.
+    !! PNG and JPEG images in Fortran, decoded and encoded, and GIF, BMP, EMF
+    !! and WMF decoded.
     use iso_fortran_env, only: int8
     use fortimg_image, only: image_t, image_convert, image_orient, IMG_OK, IMG_ERR_FORMAT, &
         IMG_ERR_CORRUPT, IMG_ERR_UNSUPPORTED
@@ -7,17 +8,18 @@ module fortimg
     use fortimg_jpeg, only: jpeg_decode, jpeg_exif_orientation, is_jpeg
     use fortimg_jpeg_encode, only: jpeg_encode
     use fortimg_metafile, only: is_emf, is_wmf, metafile_decode
+    use fortimg_gif, only: is_gif, gif_decode, is_bmp, bmp_decode
     implicit none
     private
     public :: image_t, image_convert, image_orient, image_decode
     public :: png_decode, png_encode, is_png, jpeg_decode, jpeg_encode, jpeg_exif_orientation, is_jpeg
     public :: IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT, IMG_ERR_UNSUPPORTED
-    public :: is_emf, is_wmf, metafile_decode
+    public :: is_emf, is_wmf, metafile_decode, is_gif, gif_decode, is_bmp, bmp_decode
 
 contains
 
     subroutine image_decode(bytes, img, status, upright)
-        !! A PNG, JPEG, EMF or WMF file by its signature. With `upright`, a
+        !! A PNG, JPEG, GIF, BMP, EMF or WMF file by its signature. With `upright`, a
         !! JPEG's EXIF orientation is applied, so the image is as a viewer
         !! shows it. Metafiles are drawn at most 1024 pixels on their longer side.
         integer(int8), intent(in) :: bytes(:)
@@ -34,6 +36,10 @@ contains
             end if
         else if (is_emf(bytes) .or. is_wmf(bytes)) then
             call metafile_decode(bytes, img, status)
+        else if (is_gif(bytes)) then
+            call gif_decode(bytes, img, status)
+        else if (is_bmp(bytes)) then
+            call bmp_decode(bytes, img, status)
         else
             status = IMG_ERR_FORMAT
         end if
