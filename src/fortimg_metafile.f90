@@ -403,7 +403,7 @@ contains
                 n = u16(b, pos + 6)
                 q = pos + 8 + 2 * ((n + 1) / 2)
                 call draw_text(cv, dc, [real(s16(b, q + 2)), real(s16(b, q))], &
-                    decode_bytes(b, pos + 8, n, symbolic(dc%font)), [real ::])
+                    decode_bytes(b, pos + 8, n, text_kind(dc%font)), [real ::])
             case (int(z'0A32'))                          ! EXTTEXTOUT (y, x, count, options[, rect])
                 call wmf_ext_text(cv, dc, b, pos, words)
             case (int(z'00F7'), int(z'01F9'), int(z'0142'), int(z'06FF'), int(z'00FB'))
@@ -1037,7 +1037,7 @@ contains
         allocate (dx(0))
         if (nd >= n) dx = [(real(s16(b, at + 2 * ((n + 1) / 2) + 2 * k)), k = 0, n - 1)]
         call draw_text(cv, dc, [real(s16(b, pos + 8)), real(s16(b, pos + 6))], &
-            decode_bytes(b, at, n, symbolic(dc%font)), dx)
+            decode_bytes(b, at, n, text_kind(dc%font)), dx)
     end subroutine wmf_ext_text
 
     subroutine emf_text(cv, dc, b, pos, rsize, wide)
@@ -1061,7 +1061,7 @@ contains
             s = utf16_text(b, pos + off_s, n)
             s = symbol_text(s, dc%font)
         else
-            s = decode_bytes(b, pos + off_s, n, symbolic(dc%font))
+            s = decode_bytes(b, pos + off_s, n, text_kind(dc%font))
         end if
         stride = 1
         if (iand(opts, int(z'2000')) /= 0) stride = 2   ! ETO_PDY
@@ -1089,7 +1089,8 @@ contains
         h = dc%font%height * abs(sx(2))
         if (abs(h) < 0.5) h = -12.0 * real(SS)
         face = trim(dc%font%face)
-        if (dc%font%charset == 2 .or. face == "Symbol") face = "Times New Roman"
+        ! Symbol's and MT Extra's characters are drawn as Unicode
+        if (dc%font%charset == 2 .or. face == "Symbol" .or. face == "MT Extra") face = "Times New Roman"
         call text_hook(face, h, dc%font%weight, dc%font%italic, text, cov, left, top, adv, asc)
         total = adv
         if (size(dx) > 0) total = sum(dx) * abs(sx(1))
@@ -1208,11 +1209,20 @@ contains
         symbolic = font%charset == 2 .or. trim(font%face) == "Symbol"
     end function symbolic
 
-    function decode_bytes(b, at, n, symbol) result(s)
-        !! n bytes of text in Symbol's encoding or else in Windows-1252.
+    integer function text_kind(font) result(k)
+        !! The encoding of a font's text: 0 Windows-1252, 1 Symbol, 2 MT Extra
+        !! (MathType's and Equation Editor's symbols).
+        type(gdi_object_t), intent(in) :: font
+        k = 0
+        if (symbolic(font)) k = 1
+        if (trim(font%face) == "MT Extra") k = 2
+    end function text_kind
+
+    function decode_bytes(b, at, n, kind) result(s)
+        !! n bytes of text in Windows-1252, Symbol's or MT Extra's encoding
+        !! (kind 0, 1, 2).
         integer(int8), intent(in) :: b(:)
-        integer, intent(in) :: at, n
-        logical, intent(in) :: symbol
+        integer, intent(in) :: at, n, kind
         character(len=:), allocatable :: s
         integer :: k, c
         integer, parameter :: CP1252(128:159) = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, &
@@ -1221,7 +1231,9 @@ contains
         s = ""
         do k = 0, n - 1
             c = u8(b, at + k)
-            if (symbol) then
+            if (kind == 2) then
+                c = mt_extra_char(c)
+            else if (kind == 1) then
                 c = symbol_char(c)
             else if (c >= 128 .and. c <= 159) then
                 c = CP1252(c)
@@ -1237,7 +1249,7 @@ contains
         type(gdi_object_t), intent(in) :: font
         character(len=:), allocatable :: t
         integer :: i, c, next
-        if (.not. symbolic(font)) then
+        if (text_kind(font) == 0) then
             t = s
             return
         end if
@@ -1247,7 +1259,13 @@ contains
             next = i
             c = cp_at(s, next)
             if (c >= int(z'F020') .and. c <= int(z'F0FF')) c = c - int(z'F000')
-            if (c < 256) c = symbol_char(c)
+            if (c < 256) then
+                if (text_kind(font) == 2) then
+                    c = mt_extra_char(c)
+                else
+                    c = symbol_char(c)
+                end if
+            end if
             t = t // utf8(c)
             i = next
         end do
@@ -1277,6 +1295,86 @@ contains
         end do
         i = i + n + 1
     end function cp_at
+
+    integer function mt_extra_char(c) result(u)
+        !! The Unicode character of byte c in MathType's MT Extra font, as its
+        !! glyphs show them (accents, arrows, dots and operators).
+        integer, intent(in) :: c
+        select case (c)
+        case (35)
+            u = 715      ! grave accent above
+        case (36)
+            u = 710      ! circumflex
+        case (37)
+            u = 732      ! tilde
+        case (38)
+            u = 729      ! dot above
+        case (40)
+            u = 8255     ! undertie
+        case (41)
+            u = 8256     ! tie above
+        case (60)
+            u = 9665     ! white left triangle
+        case (62)
+            u = 9655     ! white right triangle
+        case (67)
+            u = 8720     ! coproduct
+        case (68)
+            u = 411      ! lambda with stroke
+        case (73)
+            u = 8898     ! n-ary intersection
+        case (75)
+            u = 8230     ! ellipsis on the baseline
+        case (76)
+            u = 8943     ! midline ellipsis
+        case (77)
+            u = 8942     ! vertical ellipsis
+        case (78)
+            u = 8944     ! up right diagonal ellipsis
+        case (79)
+            u = 8945     ! down right diagonal ellipsis
+        case (81)
+            u = 8757     ! because
+        case (85)
+            u = 8899     ! n-ary union
+        case (96)
+            u = 8245     ! reversed prime
+        case (97)
+            u = 8614     ! maps to
+        case (98)
+            u = 8597     ! up down arrow
+        case (99)
+            u = 8661     ! up down double arrow
+        case (102)
+            u = 8827     ! succeeds
+        case (104)
+            u = 8463     ! h bar
+        case (108)
+            u = 8467     ! script l
+        case (109)
+            u = 8723     ! minus-or-plus
+        case (111)
+            u = 8728     ! ring operator
+        case (112)
+            u = 8826     ! precedes
+        case (114)
+            u = 8594     ! vector arrow
+        case (115)
+            u = 8592     ! left arrow
+        case (116)
+            u = 8596     ! left right arrow
+        case (117)
+            u = 175      ! bar accent
+        case (118)
+            u = 8640     ! right harpoon
+        case (119)
+            u = 8636     ! left harpoon
+        case (32)
+            u = 32
+        case default
+            u = c
+        end select
+    end function mt_extra_char
 
     integer function symbol_char(c) result(u)
         !! The Unicode character of byte c in Adobe's Symbol encoding.

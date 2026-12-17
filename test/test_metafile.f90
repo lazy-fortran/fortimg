@@ -158,6 +158,16 @@ contains
         call metafile_decode(f, img, status, max_side=200)
         call check(trim(seen) == achar(206) // achar(177) // achar(206) // achar(178), &
             "the Symbol face's a and b are alpha and beta")
+        ! MT Extra, MathType's symbols, with the symbol character set: h is
+        ! h bar (U+210F), l is script l (U+2113)
+        seen = ""
+        f(60) = 2_int8
+        f(65:73) = transfer("MT Extra" // achar(0), [0_int8])
+        f(size(f) - 11) = int(iachar("h"), int8)
+        f(size(f) - 10) = int(iachar("l"), int8)
+        call metafile_decode(f, img, status, max_side=200)
+        call check(trim(seen) == achar(226) // achar(132) // achar(143) // achar(226) // achar(132) // achar(147), &
+            "MT Extra's h and l are h bar and script l")
         ! escapement 900: the text runs upwards from the reference point,
         ! its glyphs left of the line through it
         f(60) = 0_int8
