@@ -158,6 +158,12 @@ contains
         call metafile_decode(f, img, status, max_side=200)
         call check(trim(seen) == achar(206) // achar(177) // achar(206) // achar(178), &
             "the Symbol face's a and b are alpha and beta")
+        ! escapement 900: the text runs upwards from the reference point,
+        ! its glyphs left of the line through it
+        f(60) = 0_int8
+        f(51:52) = le(900, 2)
+        call metafile_decode(f, img, status, max_side=200)
+        call check(px(img, 45, 90, 4) == 255 .and. px(img, 55, 95, 4) == 0, "text turned by its escapement")
     end subroutine check_wmf_text
 
     subroutine check_emf_text()

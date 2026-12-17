@@ -44,7 +44,7 @@ module fortimg_metafile
         real :: width = 1.0                   ! pens, logical units
         ! fonts (kind 4): LOGFONT height in logical units, weight, charset
         real :: height = 0.0
-        integer :: weight = 400, charset = 0
+        integer :: weight = 400, charset = 0, escapement = 0
         logical :: italic = .false.
         character(len=32) :: face = ""
     end type gdi_object_t
@@ -298,7 +298,8 @@ contains
             case (82)                                    ! EXTCREATEFONTINDIRECTW
                 ih = int(u32(b, pos + 8))
                 if (ih >= 0 .and. ih < MAX_OBJECTS) objects(ih + 1) = gdi_object_t(kind=4, &
-                    height=real(s32(b, pos + 12)), weight=s32(b, pos + 28), italic=u8(b, pos + 32) /= 0, &
+                    height=real(s32(b, pos + 12)), escapement=s32(b, pos + 20), weight=s32(b, pos + 28), &
+                    italic=u8(b, pos + 32) /= 0, &
                     charset=u8(b, pos + 35), face=utf16_text(b, pos + 40, 32))
             case (24)                                    ! SETTEXTCOLOR
                 dc%text_color = colorref(b, pos + 8)
@@ -392,7 +393,7 @@ contains
             case (int(z'02FB'))                          ! CREATEFONTINDIRECT
                 slot = free_slot(objects)
                 if (slot > 0) objects(slot) = gdi_object_t(kind=4, height=real(s16(b, pos + 6)), &
-                    weight=s16(b, pos + 14), italic=u8(b, pos + 16) /= 0, charset=u8(b, pos + 19), &
+                    escapement=s16(b, pos + 10), weight=s16(b, pos + 14), italic=u8(b, pos + 16) /= 0, charset=u8(b, pos + 19), &
                     face=byte_text(b, pos + 24, min(32, 2 * words - 24)))
             case (int(z'0209'))                          ! SETTEXTCOLOR
                 dc%text_color = colorref(b, pos + 6)
@@ -1079,7 +1080,7 @@ contains
         character(*), intent(in) :: text
         real, allocatable :: cov(:, :)
         integer :: left, top, k, i, next
-        real :: o(2), sx(2), h, adv, asc, total, x, y
+        real :: o(2), sx(2), h, adv, asc, total, x, y, ang
         character(len=:), allocatable :: face
         if (.not. associated(text_hook) .or. len(text) == 0) return
         o = to_px(cv, dc, ref)
@@ -1092,22 +1093,25 @@ contains
         call text_hook(face, h, dc%font%weight, dc%font%italic, text, cov, left, top, adv, asc)
         total = adv
         if (size(dx) > 0) total = sum(dx) * abs(sx(1))
-        x = o(1)
+        ! x along the text from the reference point, y down from it
+        x = 0.0
         select case (iand(dc%text_align, 6))
         case (2)
-            x = x - total
+            x = -total
         case (6)
-            x = x - 0.5 * total
+            x = -0.5 * total
         end select
-        y = o(2)
+        y = 0.0
         select case (iand(dc%text_align, 24))
         case (0)
-            y = y + asc
+            y = asc
         case (8)
-            y = y - 0.25 * asc
+            y = -0.25 * asc
         end select
         if (iand(dc%text_align, 1) /= 0) dc%pos = dc%pos + [total / max(abs(sx(1)), 1.0e-6), 0.0]
-        if (size(dx) == 0) then
+        ! the escapement turns the text counterclockwise by tenths of a degree
+        ang = real(dc%font%escapement) * 3.14159265 / 1800.0
+        if (size(dx) == 0 .or. dc%font%escapement /= 0) then
             call put(cov, left, top)
             return
         end if
@@ -1127,18 +1131,34 @@ contains
         end do
     contains
         subroutine put(c, l, t)
+            !! Coverage c, its top left pixel l right of and t above the pen,
+            !! turned about the reference point, each canvas pixel taking the
+            !! coverage it falls on.
             real, intent(in) :: c(:, :)
             integer, intent(in) :: l, t
-            integer :: ii, jj, px, py
-            real :: a, col(3)
+            integer :: ii, jj, px, py, px0, px1, py0, py1
+            real :: a, col(3), cs, sn, u, v, corner(2, 4)
             col = [real(iand(ishft(dc%text_color, -16), 255)), real(iand(ishft(dc%text_color, -8), 255)), &
                 real(iand(dc%text_color, 255))] / 255.0
-            do jj = 1, size(c, 2)
-                py = nint(y) - t + jj
-                if (py < 1 .or. py > cv%h) cycle
-                do ii = 1, size(c, 1)
-                    px = nint(x) + l + ii
-                    if (px < 1 .or. px > cv%w) cycle
+            cs = cos(ang)
+            sn = sin(ang)
+            ! the box of the coverage on the canvas
+            corner(:, 1) = [x + l, y - t]
+            corner(:, 2) = [x + l + size(c, 1), y - t]
+            corner(:, 3) = [x + l, y - t + size(c, 2)]
+            corner(:, 4) = [x + l + size(c, 1), y - t + size(c, 2)]
+            px0 = floor(o(1) + minval(corner(1, :) * cs + corner(2, :) * sn)) - 1
+            px1 = ceiling(o(1) + maxval(corner(1, :) * cs + corner(2, :) * sn)) + 1
+            py0 = floor(o(2) + minval(-corner(1, :) * sn + corner(2, :) * cs)) - 1
+            py1 = ceiling(o(2) + maxval(-corner(1, :) * sn + corner(2, :) * cs)) + 1
+            do py = max(1, py0), min(cv%h, py1)
+                do px = max(1, px0), min(cv%w, px1)
+                    ! back into text coordinates: the pixel's centre
+                    u = (real(px) - 0.5 - o(1)) * cs - (real(py) - 0.5 - o(2)) * sn
+                    v = (real(px) - 0.5 - o(1)) * sn + (real(py) - 0.5 - o(2)) * cs
+                    ii = floor(u - x - l) + 1
+                    jj = floor(v - y + t) + 1
+                    if (ii < 1 .or. jj < 1 .or. ii > size(c, 1) .or. jj > size(c, 2)) cycle
                     a = min(1.0, max(0.0, c(ii, jj)))
                     if (a <= 0.0) cycle
                     cv%rgba(1:3, px, py) = col * a + cv%rgba(1:3, px, py) * (1.0 - a)
