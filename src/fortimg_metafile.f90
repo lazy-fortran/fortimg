@@ -402,7 +402,7 @@ contains
                 n = u16(b, pos + 6)
                 q = pos + 8 + 2 * ((n + 1) / 2)
                 call draw_text(cv, dc, [real(s16(b, q + 2)), real(s16(b, q))], &
-                    decode_bytes(b, pos + 8, n, dc%font%charset), [real ::])
+                    decode_bytes(b, pos + 8, n, symbolic(dc%font)), [real ::])
             case (int(z'0A32'))                          ! EXTTEXTOUT (y, x, count, options[, rect])
                 call wmf_ext_text(cv, dc, b, pos, words)
             case (int(z'00F7'), int(z'01F9'), int(z'0142'), int(z'06FF'), int(z'00FB'))
@@ -1036,7 +1036,7 @@ contains
         allocate (dx(0))
         if (nd >= n) dx = [(real(s16(b, at + 2 * ((n + 1) / 2) + 2 * k)), k = 0, n - 1)]
         call draw_text(cv, dc, [real(s16(b, pos + 8)), real(s16(b, pos + 6))], &
-            decode_bytes(b, at, n, dc%font%charset), dx)
+            decode_bytes(b, at, n, symbolic(dc%font)), dx)
     end subroutine wmf_ext_text
 
     subroutine emf_text(cv, dc, b, pos, rsize, wide)
@@ -1060,7 +1060,7 @@ contains
             s = utf16_text(b, pos + off_s, n)
             s = symbol_text(s, dc%font)
         else
-            s = decode_bytes(b, pos + off_s, n, dc%font%charset)
+            s = decode_bytes(b, pos + off_s, n, symbolic(dc%font))
         end if
         stride = 1
         if (iand(opts, int(z'2000')) /= 0) stride = 2   ! ETO_PDY
@@ -1182,11 +1182,17 @@ contains
         end do
     end function utf16_text
 
-    function decode_bytes(b, at, n, charset) result(s)
-        !! n bytes of text in the font's character set: Symbol's own
-        !! (charset 2) or Windows-1252 for the others.
+    logical function symbolic(font)
+        !! The font is Symbol or has its character set (SYMBOL_CHARSET).
+        type(gdi_object_t), intent(in) :: font
+        symbolic = font%charset == 2 .or. trim(font%face) == "Symbol"
+    end function symbolic
+
+    function decode_bytes(b, at, n, symbol) result(s)
+        !! n bytes of text in Symbol's encoding or else in Windows-1252.
         integer(int8), intent(in) :: b(:)
-        integer, intent(in) :: at, n, charset
+        integer, intent(in) :: at, n
+        logical, intent(in) :: symbol
         character(len=:), allocatable :: s
         integer :: k, c
         integer, parameter :: CP1252(128:159) = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, &
@@ -1195,7 +1201,7 @@ contains
         s = ""
         do k = 0, n - 1
             c = u8(b, at + k)
-            if (charset == 2) then
+            if (symbol) then
                 c = symbol_char(c)
             else if (c >= 128 .and. c <= 159) then
                 c = CP1252(c)
@@ -1211,7 +1217,7 @@ contains
         type(gdi_object_t), intent(in) :: font
         character(len=:), allocatable :: t
         integer :: i, c, next
-        if (font%charset /= 2 .and. trim(font%face) /= "Symbol") then
+        if (.not. symbolic(font)) then
             t = s
             return
         end if

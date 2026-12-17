@@ -152,6 +152,12 @@ contains
         f(size(f) - 10) = int(iachar("b"), int8)
         call metafile_decode(f, img, status, max_side=200)
         call check(trim(seen) == achar(206) // achar(177) // achar(206) // achar(178), "Symbol's a and b are alpha and beta")
+        seen = ""
+        f(60) = 0_int8                                   ! ANSI_CHARSET, face Symbol
+        f(65:71) = transfer("Symbol" // achar(0), [0_int8])
+        call metafile_decode(f, img, status, max_side=200)
+        call check(trim(seen) == achar(206) // achar(177) // achar(206) // achar(178), &
+            "the Symbol face's a and b are alpha and beta")
     end subroutine check_wmf_text
 
     subroutine check_emf_text()
