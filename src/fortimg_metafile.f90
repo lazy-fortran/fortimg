@@ -5,13 +5,34 @@ module fortimg_metafile
     !! device-independent bitmaps, and the window, viewport and world
     !! transforms. Shapes are filled by scanlines with the even-odd or winding
     !! rule at twice the size and averaged down, so edges are smoothed. Text
-    !! records are skipped.
+    !! is drawn by the glyph renderer the application sets with
+    !! metafile_set_text (this library opens no fonts), else skipped.
     use iso_fortran_env, only: int8, int32, int64
     use fortimg_image, only: image_t, IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT
     implicit none
     private
 
-    public :: is_emf, is_wmf, metafile_decode
+    public :: is_emf, is_wmf, metafile_decode, metafile_set_text, metafile_text_i
+
+    abstract interface
+        subroutine metafile_text_i(face, height, weight, italic, text, cov, left, top, advance, ascent)
+            !! `text` (UTF-8) in the font `face` of `height` pixels (negative:
+            !! the em, positive: the cell of ascent and descent, as in a
+            !! LOGFONT), weight 100 to 900: its coverage (0 to 1, columns by
+            !! rows) whose top left pixel lies `left` right of the pen and
+            !! `top` above the baseline, the pen's advance and the font's
+            !! ascent, in pixels.
+            character(*), intent(in) :: face, text
+            real, intent(in) :: height
+            integer, intent(in) :: weight
+            logical, intent(in) :: italic
+            real, allocatable, intent(out) :: cov(:, :)
+            integer, intent(out) :: left, top
+            real, intent(out) :: advance, ascent
+        end subroutine metafile_text_i
+    end interface
+
+    procedure(metafile_text_i), pointer, save :: text_hook => null()
 
     integer, parameter :: SS = 2              ! supersampling per axis
     integer, parameter :: MAX_OBJECTS = 512
@@ -21,13 +42,19 @@ module fortimg_metafile
         integer :: color = 0                  ! 0xRRGGBB
         logical :: null = .false.
         real :: width = 1.0                   ! pens, logical units
+        ! fonts (kind 4): LOGFONT height in logical units, weight, charset
+        real :: height = 0.0
+        integer :: weight = 400, charset = 0
+        logical :: italic = .false.
+        character(len=32) :: face = ""
     end type gdi_object_t
 
     type :: dc_t
         real :: win_org(2) = 0.0, win_ext(2) = 1.0, vp_org(2) = 0.0, vp_ext(2) = 1.0
         logical :: scaled = .false.
         real :: world(6) = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        type(gdi_object_t) :: pen, brush
+        type(gdi_object_t) :: pen, brush, font
+        integer :: text_color = 0, text_align = 0
         logical :: winding = .false.
         real :: pos(2) = 0.0
     end type dc_t
@@ -45,6 +72,12 @@ module fortimg_metafile
     end type canvas_t
 
 contains
+
+    subroutine metafile_set_text(hook)
+        !! The glyph renderer that draws the text of metafiles.
+        procedure(metafile_text_i) :: hook
+        text_hook => hook
+    end subroutine metafile_set_text
 
     ! --- bytes -------------------------------------------------------------
 
@@ -262,6 +295,17 @@ contains
                 call finish_path(cv, dc, kind /= 64, kind /= 62)
             case (81)                                    ! STRETCHDIBITS
                 call stretch_dib(cv, dc, b, pos, rsize, emf=.true.)
+            case (82)                                    ! EXTCREATEFONTINDIRECTW
+                ih = int(u32(b, pos + 8))
+                if (ih >= 0 .and. ih < MAX_OBJECTS) objects(ih + 1) = gdi_object_t(kind=4, &
+                    height=real(s32(b, pos + 12)), weight=s32(b, pos + 28), italic=u8(b, pos + 32) /= 0, &
+                    charset=u8(b, pos + 35), face=utf16_text(b, pos + 40, 32))
+            case (24)                                    ! SETTEXTCOLOR
+                dc%text_color = colorref(b, pos + 8)
+            case (22)                                    ! SETTEXTALIGN
+                dc%text_align = int(u32(b, pos + 8))
+            case (83, 84)                                ! EXTTEXTOUTA, EXTTEXTOUTW
+                call emf_text(cv, dc, b, pos, rsize, kind == 84)
             case default
                 continue
             end select
@@ -345,7 +389,23 @@ contains
                 slot = free_slot(objects)
                 if (slot > 0) objects(slot) = gdi_object_t(kind=2, color=colorref(b, pos + 8), &
                     null=u16(b, pos + 6) == 1)
-            case (int(z'00F7'), int(z'01F9'), int(z'0142'), int(z'06FF'), int(z'00FB'), int(z'02FB'))
+            case (int(z'02FB'))                          ! CREATEFONTINDIRECT
+                slot = free_slot(objects)
+                if (slot > 0) objects(slot) = gdi_object_t(kind=4, height=real(s16(b, pos + 6)), &
+                    weight=s16(b, pos + 14), italic=u8(b, pos + 16) /= 0, charset=u8(b, pos + 19), &
+                    face=byte_text(b, pos + 24, min(32, 2 * words - 24)))
+            case (int(z'0209'))                          ! SETTEXTCOLOR
+                dc%text_color = colorref(b, pos + 6)
+            case (int(z'012E'))                          ! SETTEXTALIGN
+                dc%text_align = u16(b, pos + 6)
+            case (int(z'0521'))                          ! TEXTOUT
+                n = u16(b, pos + 6)
+                q = pos + 8 + 2 * ((n + 1) / 2)
+                call draw_text(cv, dc, [real(s16(b, q + 2)), real(s16(b, q))], &
+                    decode_bytes(b, pos + 8, n, dc%font%charset), [real ::])
+            case (int(z'0A32'))                          ! EXTTEXTOUT (y, x, count, options[, rect])
+                call wmf_ext_text(cv, dc, b, pos, words)
+            case (int(z'00F7'), int(z'01F9'), int(z'0142'), int(z'06FF'), int(z'00FB'))
                 ! palettes, patterns, regions, fonts take a slot too
                 slot = free_slot(objects)
                 if (slot > 0) objects(slot) = gdi_object_t(kind=3)
@@ -473,6 +533,7 @@ contains
         if (k < 1 .or. k > size(objects)) return
         if (objects(k)%kind == 1) dc%pen = objects(k)
         if (objects(k)%kind == 2) dc%brush = objects(k)
+        if (objects(k)%kind == 4) dc%font = objects(k)
     end subroutine select_object
 
     subroutine modify_world(dc, m, mode)
@@ -953,5 +1014,302 @@ contains
             end do
         end do
     end subroutine stretch_dib
+
+    ! --- text --------------------------------------------------------------
+
+    subroutine wmf_ext_text(cv, dc, b, pos, words)
+        !! META_EXTTEXTOUT: y, x, count, options, the rectangle where the
+        !! options clip or fill, the string and, where the record holds them,
+        !! the advances of its characters.
+        type(canvas_t), intent(inout) :: cv
+        type(dc_t), intent(inout) :: dc
+        integer(int8), intent(in) :: b(:)
+        integer, intent(in) :: pos, words
+        integer :: n, opts, at, k, nd
+        real, allocatable :: dx(:)
+        n = u16(b, pos + 10)
+        opts = u16(b, pos + 12)
+        at = pos + 14
+        if (iand(opts, 6) /= 0) at = at + 8                ! ETO_OPAQUE, ETO_CLIPPED
+        if (at + n - 1 > pos + 2 * words - 1) return
+        nd = (pos + 2 * words - (at + 2 * ((n + 1) / 2))) / 2
+        allocate (dx(0))
+        if (nd >= n) dx = [(real(s16(b, at + 2 * ((n + 1) / 2) + 2 * k)), k = 0, n - 1)]
+        call draw_text(cv, dc, [real(s16(b, pos + 8)), real(s16(b, pos + 6))], &
+            decode_bytes(b, at, n, dc%font%charset), dx)
+    end subroutine wmf_ext_text
+
+    subroutine emf_text(cv, dc, b, pos, rsize, wide)
+        !! EMR_EXTTEXTOUTA/W: the EMRTEXT after bounds, graphics mode and
+        !! scales: reference point, length, string offset, options, rectangle
+        !! and the advances' offset (pairs of x and y with ETO_PDY).
+        type(canvas_t), intent(inout) :: cv
+        type(dc_t), intent(inout) :: dc
+        integer(int8), intent(in) :: b(:)
+        integer, intent(in) :: pos, rsize
+        logical, intent(in) :: wide
+        integer :: n, off_s, off_dx, opts, k, stride
+        real, allocatable :: dx(:)
+        character(len=:), allocatable :: s
+        n = int(u32(b, pos + 44))
+        off_s = int(u32(b, pos + 48))
+        opts = int(u32(b, pos + 52))
+        off_dx = int(u32(b, pos + 72))
+        if (n <= 0 .or. off_s <= 0 .or. off_s + n * merge(2, 1, wide) > rsize) return
+        if (wide) then
+            s = utf16_text(b, pos + off_s, n)
+            s = symbol_text(s, dc%font)
+        else
+            s = decode_bytes(b, pos + off_s, n, dc%font%charset)
+        end if
+        stride = 1
+        if (iand(opts, int(z'2000')) /= 0) stride = 2   ! ETO_PDY
+        allocate (dx(0))
+        if (off_dx > 0 .and. off_dx + 4 * stride * n <= rsize) &
+            dx = [(real(s32(b, pos + off_dx + 4 * stride * k)), k = 0, n - 1)]
+        call draw_text(cv, dc, [real(s32(b, pos + 36)), real(s32(b, pos + 40))], s, dx)
+    end subroutine emf_text
+
+    subroutine draw_text(cv, dc, ref, text, dx)
+        !! `text` at the reference point `ref` (logical units) aligned by the
+        !! text alignment, each character at its advance `dx` where given.
+        type(canvas_t), intent(inout) :: cv
+        type(dc_t), intent(inout) :: dc
+        real, intent(in) :: ref(2), dx(:)
+        character(*), intent(in) :: text
+        real, allocatable :: cov(:, :)
+        integer :: left, top, k, i, next
+        real :: o(2), sx(2), h, adv, asc, total, x, y
+        character(len=:), allocatable :: face
+        if (.not. associated(text_hook) .or. len(text) == 0) return
+        o = to_px(cv, dc, ref)
+        if (iand(dc%text_align, 1) /= 0) o = to_px(cv, dc, dc%pos)      ! TA_UPDATECP
+        sx = to_px(cv, dc, ref + [1.0, 1.0]) - to_px(cv, dc, ref)
+        h = dc%font%height * abs(sx(2))
+        if (abs(h) < 0.5) h = -12.0 * real(SS)
+        face = trim(dc%font%face)
+        if (dc%font%charset == 2 .or. face == "Symbol") face = "Times New Roman"
+        call text_hook(face, h, dc%font%weight, dc%font%italic, text, cov, left, top, adv, asc)
+        total = adv
+        if (size(dx) > 0) total = sum(dx) * abs(sx(1))
+        x = o(1)
+        select case (iand(dc%text_align, 6))
+        case (2)
+            x = x - total
+        case (6)
+            x = x - 0.5 * total
+        end select
+        y = o(2)
+        select case (iand(dc%text_align, 24))
+        case (0)
+            y = y + asc
+        case (8)
+            y = y - 0.25 * asc
+        end select
+        if (iand(dc%text_align, 1) /= 0) dc%pos = dc%pos + [total / max(abs(sx(1)), 1.0e-6), 0.0]
+        if (size(dx) == 0) then
+            call put(cov, left, top)
+            return
+        end if
+        i = 1
+        k = 0
+        do while (i <= len(text))
+            next = i + 1
+            do while (next <= len(text))
+                if (iand(iachar(text(next:next)), 192) /= 128) exit
+                next = next + 1
+            end do
+            k = k + 1
+            call text_hook(face, h, dc%font%weight, dc%font%italic, text(i:next - 1), cov, left, top, adv, asc)
+            call put(cov, left, top)
+            if (k <= size(dx)) x = x + dx(k) * abs(sx(1))
+            i = next
+        end do
+    contains
+        subroutine put(c, l, t)
+            real, intent(in) :: c(:, :)
+            integer, intent(in) :: l, t
+            integer :: ii, jj, px, py
+            real :: a, col(3)
+            col = [real(iand(ishft(dc%text_color, -16), 255)), real(iand(ishft(dc%text_color, -8), 255)), &
+                real(iand(dc%text_color, 255))] / 255.0
+            do jj = 1, size(c, 2)
+                py = nint(y) - t + jj
+                if (py < 1 .or. py > cv%h) cycle
+                do ii = 1, size(c, 1)
+                    px = nint(x) + l + ii
+                    if (px < 1 .or. px > cv%w) cycle
+                    a = min(1.0, max(0.0, c(ii, jj)))
+                    if (a <= 0.0) cycle
+                    cv%rgba(1:3, px, py) = col * a + cv%rgba(1:3, px, py) * (1.0 - a)
+                    cv%rgba(4, px, py) = a + cv%rgba(4, px, py) * (1.0 - a)
+                end do
+            end do
+        end subroutine put
+    end subroutine draw_text
+
+    function byte_text(b, at, n) result(s)
+        !! A zero-ended string of at most n bytes.
+        integer(int8), intent(in) :: b(:)
+        integer, intent(in) :: at, n
+        character(len=:), allocatable :: s
+        integer :: k
+        s = ""
+        do k = 0, n - 1
+            if (u8(b, at + k) == 0) exit
+            s = s // achar(u8(b, at + k))
+        end do
+    end function byte_text
+
+    function utf16_text(b, at, n) result(s)
+        !! At most n UTF-16LE units, up to a zero, as UTF-8.
+        integer(int8), intent(in) :: b(:)
+        integer, intent(in) :: at, n
+        character(len=:), allocatable :: s
+        integer :: k, c, lo
+        s = ""
+        k = 0
+        do while (k < n)
+            c = u16(b, at + 2 * k)
+            if (c == 0) exit
+            if (c >= int(z'D800') .and. c < int(z'DC00') .and. k + 1 < n) then
+                lo = u16(b, at + 2 * k + 2)
+                c = 65536 + (c - int(z'D800')) * 1024 + (lo - int(z'DC00'))
+                k = k + 1
+            end if
+            s = s // utf8(c)
+            k = k + 1
+        end do
+    end function utf16_text
+
+    function decode_bytes(b, at, n, charset) result(s)
+        !! n bytes of text in the font's character set: Symbol's own
+        !! (charset 2) or Windows-1252 for the others.
+        integer(int8), intent(in) :: b(:)
+        integer, intent(in) :: at, n, charset
+        character(len=:), allocatable :: s
+        integer :: k, c
+        integer, parameter :: CP1252(128:159) = [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, &
+            352, 8249, 338, 141, 381, 143, 144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, &
+            8250, 339, 157, 382, 376]
+        s = ""
+        do k = 0, n - 1
+            c = u8(b, at + k)
+            if (charset == 2) then
+                c = symbol_char(c)
+            else if (c >= 128 .and. c <= 159) then
+                c = CP1252(c)
+            end if
+            s = s // utf8(c)
+        end do
+    end function decode_bytes
+
+    function symbol_text(s, font) result(t)
+        !! Wide text of the Symbol font, which places its characters at
+        !! U+F020 to U+F0FF or at their byte codes, in Unicode.
+        character(*), intent(in) :: s
+        type(gdi_object_t), intent(in) :: font
+        character(len=:), allocatable :: t
+        integer :: i, c, next
+        if (font%charset /= 2 .and. trim(font%face) /= "Symbol") then
+            t = s
+            return
+        end if
+        t = ""
+        i = 1
+        do while (i <= len(s))
+            next = i
+            c = cp_at(s, next)
+            if (c >= int(z'F020') .and. c <= int(z'F0FF')) c = c - int(z'F000')
+            if (c < 256) c = symbol_char(c)
+            t = t // utf8(c)
+            i = next
+        end do
+    end function symbol_text
+
+    integer function cp_at(s, i) result(c)
+        character(*), intent(in) :: s
+        integer, intent(inout) :: i
+        integer :: b0, n, k
+        b0 = iachar(s(i:i))
+        if (b0 < 128) then
+            n = 0
+            c = b0
+        else if (b0 >= 240) then
+            n = 3
+            c = iand(b0, 7)
+        else if (b0 >= 224) then
+            n = 2
+            c = iand(b0, 15)
+        else
+            n = 1
+            c = iand(b0, 31)
+        end if
+        do k = 1, n
+            if (i + k > len(s)) exit
+            c = c * 64 + iand(iachar(s(i + k:i + k)), 63)
+        end do
+        i = i + n + 1
+    end function cp_at
+
+    integer function symbol_char(c) result(u)
+        !! The Unicode character of byte c in Adobe's Symbol encoding.
+        integer, intent(in) :: c
+        integer, parameter :: UPPER(65:90) = [913, 914, 935, 916, 917, 934, 915, 919, 921, 977, 922, 923, &
+            924, 925, 927, 928, 920, 929, 931, 932, 933, 962, 937, 926, 936, 918]
+        integer, parameter :: LOWER(97:122) = [945, 946, 967, 948, 949, 966, 947, 951, 953, 981, 954, 955, &
+            956, 957, 959, 960, 952, 961, 963, 964, 965, 982, 969, 958, 968, 950]
+        integer, parameter :: HIGH(160:254) = [8364, 978, 8242, 8804, 8260, 8734, 402, 9827, 9830, 9829, &
+            9824, 8596, 8592, 8593, 8594, 8595, 176, 177, 8243, 8805, 215, 8733, 8706, 8226, 247, 8800, &
+            8801, 8776, 8230, 9168, 9135, 8629, 8501, 8465, 8476, 8472, 8855, 8853, 8709, 8745, 8746, &
+            8835, 8839, 8836, 8834, 8838, 8712, 8713, 8736, 8711, 174, 169, 8482, 8719, 8730, 8901, 172, &
+            8743, 8744, 8660, 8656, 8657, 8658, 8659, 9674, 9001, 174, 169, 8482, 8721, 9115, 9116, 9117, &
+            9121, 9122, 9123, 9127, 9128, 9129, 9130, 63743, 9002, 8747, 8992, 9134, 8993, 9118, 9119, &
+            9120, 9124, 9125, 9126, 9131, 9132, 9133]
+        u = c
+        select case (c)
+        case (65:90)
+            u = UPPER(c)
+        case (97:122)
+            u = LOWER(c)
+        case (160:254)
+            u = HIGH(c)
+        case (34)
+            u = 8704
+        case (36)
+            u = 8707
+        case (39)
+            u = 8715
+        case (42)
+            u = 8727
+        case (45)
+            u = 8722
+        case (64)
+            u = 8773
+        case (92)
+            u = 8756
+        case (94)
+            u = 8869
+        case (96)
+            u = 8254
+        case (126)
+            u = 8764
+        end select
+    end function symbol_char
+
+    function utf8(u) result(s)
+        integer, intent(in) :: u
+        character(len=:), allocatable :: s
+        if (u < 128) then
+            s = achar(u)
+        else if (u < 2048) then
+            s = achar(192 + u / 64) // achar(128 + mod(u, 64))
+        else if (u < 65536) then
+            s = achar(224 + u / 4096) // achar(128 + mod(u / 64, 64)) // achar(128 + mod(u, 64))
+        else
+            s = achar(240 + u / 262144) // achar(128 + mod(u / 4096, 64)) // &
+                achar(128 + mod(u / 64, 64)) // achar(128 + mod(u, 64))
+        end if
+    end function utf8
 
 end module fortimg_metafile
