@@ -11,6 +11,7 @@ call image_decode(bytes, img, status, upright=.true.)  ! PNG or JPEG; EXIF appli
 call image_convert(img, 3)                             ! 1 grey .. 4 RGBA channels
 call png_encode(img, png_bytes)
 call jpeg_encode(img, jpeg_bytes, quality=90, dpi=300)
+call gif_encode(frames, gif_bytes, delays=[10, 10])    ! hundredths of a second
 ```
 
 - PNG: every colour type and bit depth, Adam7 interlacing, palettes and tRNS
@@ -23,6 +24,10 @@ call jpeg_encode(img, jpeg_bytes, quality=90, dpi=300)
   are not supported. Encoding writes baseline JFIF with the standard tables
   scaled by quality as libjpeg does, 4:4:4 chroma from quality 90 and 4:2:0
   below, and the resolution in pixels per inch.
+- GIF: decoding of the first frame with its transparent colour. Encoding of
+  one frame or a looping animation, each frame with its own palette: its
+  colours where they are at most 256, else 255 by median cut, without
+  dithering; alpha below 128 is transparent.
 
 Compression goes through [fortzip](https://github.com/lazy-fortran/fortzip).
 
