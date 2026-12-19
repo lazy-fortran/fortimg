@@ -58,7 +58,13 @@ contains
             length = be32(bytes, pos)
             if (length < 0 .or. length > size(bytes) - pos - 11) return
             tag = transfer(bytes(pos + 4:pos + 7), tag)
-            if (crc32(bytes(pos + 4:pos + 7 + length)) /= be32(bytes, pos + 8 + length)) return
+            if (crc32(bytes(pos + 4:pos + 7 + length)) /= be32(bytes, pos + 8 + length)) then
+                ! a damaged ancillary chunk (metadata) is skipped, as other
+                ! decoders do; a damaged critical one spoils the image
+                if (iachar(tag(1:1)) < iachar("a")) return
+                pos = pos + 12 + length
+                cycle
+            end if
             if (.not. have_ihdr .and. tag /= "IHDR") return
             if (have_idat .and. tag /= "IDAT") idat_done = .true.
             select case (tag)
