@@ -319,6 +319,10 @@ contains
         bad = [good(1:33), chunk("abCD", s8([1, 2, 3])), good(34:)]
         call png_decode(bad, img, status)
         call check(status == IMG_OK, "unknown ancillary chunk skipped")
+        bad = [good(1:33), chunk("iTXt", s8([1, 2, 3])), good(34:)]
+        bad(33 + 12 + 3) = s8(ieor(u8(bad(33 + 12 + 3)), 1))
+        call png_decode(bad, img, status)
+        call check(status == IMG_OK .and. img%width == 7, "ancillary chunk with a wrong CRC skipped")
     end subroutine check_damage
 
     subroutine expect_error(bytes, code, what)
