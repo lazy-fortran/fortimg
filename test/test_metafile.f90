@@ -74,6 +74,16 @@ contains
         call check(px(img, 20, 25, 1) == 255 .and. px(img, 20, 25, 3) == 0 .and. px(img, 20, 25, 4) == 255, &
             "the rectangle is red")
         call check(px(img, 80, 25, 4) == 0, "outside the rectangle is transparent")
+        ! a window extent in the default mapping mode (MM_TEXT) changes nothing
+        f = [rec(1, header), rec(9, [le(1000, 4), le(1000, 4)]), &
+            rec(39, [le(1, 4), le(0, 4), le(int(z'0000FF'), 4), le(0, 4)]), rec(37, [le(1, 4)]), &
+            rec(37, [le(int(z'80000008'), 4)]), rec(43, [le(0, 4), le(0, 4), le(50, 4), le(50, 4)]), &
+            rec(14, [le(0, 4), le(0, 4), le(20, 4)])]
+        call metafile_decode(f, img, status, max_side=100)
+        call check(status == IMG_OK, "an EMF with a window extent decodes")
+        if (status /= IMG_OK) return
+        call check(px(img, 20, 25, 1) == 255 .and. px(img, 20, 25, 4) == 255 .and. px(img, 80, 25, 4) == 0, &
+            "a window extent counts only in the scaling mapping modes")
     end subroutine check_emf
 
     subroutine check_wmf()

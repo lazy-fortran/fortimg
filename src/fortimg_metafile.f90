@@ -52,6 +52,9 @@ module fortimg_metafile
     type :: dc_t
         real :: win_org(2) = 0.0, win_ext(2) = 1.0, vp_org(2) = 0.0, vp_ext(2) = 1.0
         logical :: scaled = .false.
+        ! GDI's mapping mode: window and viewport extents count only in
+        ! MM_ISOTROPIC (7) and MM_ANISOTROPIC (8), not in the default MM_TEXT (1)
+        integer :: map_mode = 1
         real :: world(6) = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
         type(gdi_object_t) :: pen, brush, font
         integer :: text_color = 0, text_align = 0
@@ -206,12 +209,15 @@ contains
                 exit
             case (9)                                     ! SETWINDOWEXTEX
                 dc%win_ext = [real(s32(b, pos + 8)), real(s32(b, pos + 12))]
-                dc%scaled = .true.
+                dc%scaled = dc%map_mode == 7 .or. dc%map_mode == 8
             case (10)                                    ! SETWINDOWORGEX
                 dc%win_org = [real(s32(b, pos + 8)), real(s32(b, pos + 12))]
             case (11)                                    ! SETVIEWPORTEXTEX
                 dc%vp_ext = [real(s32(b, pos + 8)), real(s32(b, pos + 12))]
-                dc%scaled = .true.
+                dc%scaled = dc%map_mode == 7 .or. dc%map_mode == 8
+            case (17)                                    ! SETMAPMODE
+                dc%map_mode = int(u32(b, pos + 8))
+                dc%scaled = dc%map_mode == 7 .or. dc%map_mode == 8
             case (12)                                    ! SETVIEWPORTORGEX
                 dc%vp_org = [real(s32(b, pos + 8)), real(s32(b, pos + 12))]
             case (19)                                    ! SETPOLYFILLMODE
