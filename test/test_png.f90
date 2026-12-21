@@ -83,10 +83,11 @@ contains
         call check(all(u8(img%pixels) == expected), trim(name) // ": pixels")
     end subroutine check_generated
 
-    subroutine generate(ctype, depth, interlace, w, h, with_trns, png, expected)
+    subroutine generate(ctype, depth, interlace, w, h, with_trns, png, expected, extra)
         !! Random samples, the expected RGBA (8 bits, 16-bit samples rounded),
-        !! and the PNG file.
+        !! and the PNG file; `extra` zero bytes after the rows in its data.
         integer, intent(in) :: ctype, depth, interlace, w, h
+        integer, intent(in), optional :: extra
         logical, intent(in) :: with_trns
         integer(int8), allocatable, intent(out) :: png(:)
         integer, intent(out) :: expected(4, w, h)
@@ -135,6 +136,7 @@ contains
             end do
         end do
         raw = scanlines(samples(1:ns, :, :), depth, interlace)
+        if (present(extra)) raw = [raw, (0_int8, k = 1, extra)]
         call zlib_compress(raw, z, random_int(state, 10))
         png = s8([137, 80, 78, 71, 13, 10, 26, 10])
         png = [png, chunk("IHDR", [be32(w), be32(h), s8([depth, ctype, 0, 0, interlace])])]
@@ -292,10 +294,16 @@ contains
     end function be16
 
     subroutine check_damage()
-        !! Each defect in an otherwise valid file is refused.
+        !! Each defect in an otherwise valid file is refused; data running
+        !! past the rows is not a defect (the rows are read as they are).
         integer(int8), allocatable :: good(:), bad(:)
         integer :: expected(4, 7, 9), status, idat
+        integer :: wide(4, 33, 17)
         type(image_t) :: img
+        call generate(6, 8, 0, 33, 17, .false., good, wide, extra=5)
+        call png_decode(good, img, status)
+        call check(status == IMG_OK, "data past the rows: decodes")
+        if (status == IMG_OK) call check(all(u8(img%pixels) == wide), "data past the rows: pixels")
         call generate(2, 8, 0, 7, 9, .false., good, expected)
         bad = good
         bad(2) = s8(0)
