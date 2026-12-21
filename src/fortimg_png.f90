@@ -188,48 +188,57 @@ contains
         !! where the previous row of this pass starts, or -1 for the first row.
         integer(int8), intent(inout) :: raw(:)
         integer, intent(in) :: pos, stride, bpp, prev
-        integer :: i, a, b, c, p, pa, pb, pc, v
+        integer :: i, a, c, p, pa, pb, pc, filter
+        integer, allocatable :: cur(:), up(:)
+        ! whole rows as unsigned values: a call per byte would dominate
         ok = .true.
-        select case (u8(raw(pos)))
-        case (0)
+        filter = iand(int(raw(pos)), 255)
+        if (filter == 0) return
+        if (filter > 4) then
+            ok = .false.
             return
+        end if
+        cur = iand(int(raw(pos + 1:pos + stride)), 255)
+        if (prev >= 0) then
+            up = iand(int(raw(prev:prev + stride - 1)), 255)
+        else
+            allocate (up(stride), source=0)
+        end if
+        select case (filter)
         case (1)
             do i = bpp + 1, stride
-                raw(pos + i) = s8(u8(raw(pos + i)) + u8(raw(pos + i - bpp)))
+                cur(i) = iand(cur(i) + cur(i - bpp), 255)
             end do
         case (2)
-            if (prev < 0) return
-            do i = 1, stride
-                raw(pos + i) = s8(u8(raw(pos + i)) + u8(raw(prev + i - 1)))
+            cur = iand(cur + up, 255)
+        case (3)
+            do i = 1, min(bpp, stride)
+                cur(i) = iand(cur(i) + up(i) / 2, 255)
             end do
-        case (3, 4)
-            do i = 1, stride
-                a = 0
-                b = 0
-                c = 0
-                if (i > bpp) a = u8(raw(pos + i - bpp))
-                if (prev >= 0) b = u8(raw(prev + i - 1))
-                if (prev >= 0 .and. i > bpp) c = u8(raw(prev + i - 1 - bpp))
-                if (u8(raw(pos)) == 3) then
-                    v = (a + b) / 2
+            do i = bpp + 1, stride
+                cur(i) = iand(cur(i) + (cur(i - bpp) + up(i)) / 2, 255)
+            end do
+        case (4)
+            do i = 1, min(bpp, stride)
+                cur(i) = iand(cur(i) + up(i), 255)
+            end do
+            do i = bpp + 1, stride
+                a = cur(i - bpp)
+                c = up(i - bpp)
+                p = a + up(i) - c
+                pa = abs(p - a)
+                pb = abs(p - up(i))
+                pc = abs(p - c)
+                if (pa <= pb .and. pa <= pc) then
+                    cur(i) = iand(cur(i) + a, 255)
+                else if (pb <= pc) then
+                    cur(i) = iand(cur(i) + up(i), 255)
                 else
-                    p = a + b - c
-                    pa = abs(p - a)
-                    pb = abs(p - b)
-                    pc = abs(p - c)
-                    if (pa <= pb .and. pa <= pc) then
-                        v = a
-                    else if (pb <= pc) then
-                        v = b
-                    else
-                        v = c
-                    end if
+                    cur(i) = iand(cur(i) + c, 255)
                 end if
-                raw(pos + i) = s8(u8(raw(pos + i)) + v)
             end do
-        case default
-            ok = .false.
         end select
+        raw(pos + 1:pos + stride) = int(cur - 256 * (cur / 128), int8)
     end function unfilter_row
 
     subroutine store_row(row, img, y, x0, dx, pw, ctype, depth, samples, palette, npal, &
@@ -240,6 +249,12 @@ contains
         logical, intent(in) :: have_trns
         integer, intent(in) :: trns(3)
         integer :: i, x, s, v(4), raw16(3), idx
+        if (depth == 8 .and. ctype /= 3 .and. .not. have_trns) then
+            ! bytes as they are, the common case of photographs
+            img%pixels(1:samples, x0 + 1:x0 + (pw - 1) * dx + 1:dx, y) = &
+                reshape(row(1:pw * samples), [samples, pw])
+            return
+        end if
         do i = 0, pw - 1
             x = x0 + i * dx + 1
             do s = 1, samples
