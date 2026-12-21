@@ -3,6 +3,8 @@ module fortimg_png
     !! interlacing, with chunk CRCs checked, and encoding of 8-bit images.
     !! 16-bit samples are rounded to 8 bits; tRNS becomes an alpha channel.
     use iso_fortran_env, only: int8, int32, int64
+    use iso_c_binding, only: c_ptr, c_null_ptr, c_int, c_long, c_funptr, c_funloc, c_loc, &
+        c_f_pointer, c_associated
     use fortzip, only: zlib_compress, zlib_decompress, crc32, ZIP_OK
     use fortimg_image, only: image_t, IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT, &
         IMG_ERR_UNSUPPORTED
@@ -14,6 +16,43 @@ module fortimg_png
     ! Adam7 passes: first column and row, column and row step.
     integer, parameter :: PASS_X0(7) = [0, 4, 0, 2, 0, 1, 0], PASS_Y0(7) = [0, 0, 4, 0, 2, &
         0, 1], PASS_DX(7) = [8, 8, 4, 4, 2, 2, 1], PASS_DY(7) = [8, 8, 8, 4, 4, 2, 2]
+
+    type :: rows_t
+        !! The rows of a PNG undone on a thread of their own while its data
+        !! inflates: the inflating buffer (known from its first progress),
+        !! what the header says, and the image they fill.
+        type(c_ptr) :: feed = c_null_ptr, buf = c_null_ptr
+        integer :: size = 0, ctype = 0, depth = 0, samples = 0, interlace = 0, npal = 0
+        integer :: palette(4, 0:255) = 255, trns(3) = -1
+        logical :: have_trns = .false., ok = .false.
+        type(image_t) :: img
+    end type rows_t
+
+    interface
+        type(c_ptr) function feed_start(work, data, slot) bind(c, name="fortimg_feed_start")
+            import :: c_ptr, c_funptr
+            type(c_funptr), value :: work
+            type(c_ptr), value :: data, slot
+        end function feed_start
+        subroutine feed_put(f, avail) bind(c, name="fortimg_feed_put")
+            import :: c_ptr, c_long
+            type(c_ptr), value :: f
+            integer(c_long), value :: avail
+        end subroutine feed_put
+        subroutine feed_close(f) bind(c, name="fortimg_feed_close")
+            import :: c_ptr
+            type(c_ptr), value :: f
+        end subroutine feed_close
+        integer(c_long) function feed_wait(f, need) bind(c, name="fortimg_feed_wait")
+            import :: c_ptr, c_long
+            type(c_ptr), value :: f
+            integer(c_long), value :: need
+        end function feed_wait
+        subroutine feed_join(f) bind(c, name="fortimg_feed_join")
+            import :: c_ptr
+            type(c_ptr), value :: f
+        end subroutine feed_join
+    end interface
 
 contains
 
@@ -28,7 +67,10 @@ contains
         integer(int8), intent(in) :: bytes(:)
         type(image_t), intent(out) :: img
         integer, intent(out) :: status
-        integer(int8), allocatable :: idat(:), raw(:), grown(:)
+        integer(int8), allocatable :: idat(:), grown(:)
+        integer(int8), allocatable, target :: raw(:)
+        type(rows_t), pointer :: rows
+        logical :: done
         integer :: pos, length, nidat, width, height, depth, ctype, interlace, k
         integer :: npal, samples, palette(4, 0:255), trns(3)
         logical :: have_ihdr, have_trns, have_plte, have_idat, idat_done
@@ -124,32 +166,92 @@ contains
         if (.not. have_idat) return
         if (ctype == 3 .and. .not. have_plte) return
 
-        call zlib_decompress(idat(1:nidat), raw, k, expected=raw_size(width, height, &
-            channels_of(ctype) * depth, interlace))
-        if (k /= ZIP_OK) return
-
         samples = channels_of(ctype)
-        img%width = width
-        img%height = height
-        img%channels = samples
-        if (ctype == 3) img%channels = 3
+        allocate (rows)
+        rows%size = raw_size(width, height, samples * depth, interlace)
+        rows%ctype = ctype
+        rows%depth = depth
+        rows%samples = samples
+        rows%interlace = interlace
+        rows%palette = palette
+        rows%npal = npal
+        rows%have_trns = have_trns
+        rows%trns = trns
+        rows%img%width = width
+        rows%img%height = height
+        rows%img%channels = samples
+        if (ctype == 3) rows%img%channels = 3
         if (have_trns .and. (ctype == 0 .or. ctype == 2 .or. ctype == 3)) &
-            img%channels = img%channels + 1
-        allocate (img%pixels(img%channels, width, height))
-        if (.not. unfilter_all(raw, img, ctype, depth, samples, interlace, palette, npal, &
-            have_trns, trns)) return
-        status = IMG_OK
+            rows%img%channels = rows%img%channels + 1
+        allocate (rows%img%pixels(rows%img%channels, width, height))
+        ! the rows are undone on a thread while the data inflates, where a
+        ! thread can be had and the size is known; else one after the other
+        if (rows%size > 0) then
+            ! the feed is in rows before its thread looks there
+            if (c_associated(feed_start(c_funloc(rows_work), c_loc(rows), c_loc(rows%feed)))) continue
+        end if
+        done = .false.
+        if (c_associated(rows%feed)) then
+            call zlib_decompress(idat(1:nidat), raw, k, expected=rows%size, progress=rows_made, &
+                context=c_loc(rows))
+            call feed_close(rows%feed)
+            call feed_join(rows%feed)
+            done = k == ZIP_OK .and. rows%ok
+        end if
+        ! in sequence: without a thread, or for data running past its rows
+        if (.not. done) then
+            call zlib_decompress(idat(1:nidat), raw, k, expected=rows%size)
+            if (k == ZIP_OK) done = unfilter_all(raw, rows%img, ctype, depth, samples, interlace, &
+                palette, npal, have_trns, trns)
+        end if
+        if (done) then
+            img%width = width
+            img%height = height
+            img%channels = rows%img%channels
+            call move_alloc(rows%img%pixels, img%pixels)
+            status = IMG_OK
+        end if
+        deallocate (rows)
     end subroutine png_decode
 
+    subroutine rows_made(out, n, context)
+        !! Inflate's progress: out(1:n) is final, for the rows' thread.
+        integer(int8), intent(in), target :: out(:)
+        integer, intent(in) :: n
+        type(c_ptr), intent(in) :: context
+        type(rows_t), pointer :: rows
+        call c_f_pointer(context, rows)
+        if (.not. c_associated(rows%buf)) rows%buf = c_loc(out)
+        call feed_put(rows%feed, int(n, c_long))
+    end subroutine rows_made
+
+    integer(c_int) function rows_work(data) bind(c)
+        !! The rows' thread: each row undone once inflate has made it.
+        type(c_ptr), value :: data
+        type(rows_t), pointer :: rows
+        integer(int8), pointer :: raw(:)
+        call c_f_pointer(data, rows)
+        rows_work = 0
+        if (feed_wait(rows%feed, 1_c_long) < 1) return
+        call c_f_pointer(rows%buf, raw, [rows%size])
+        rows%ok = unfilter_all(raw, rows%img, rows%ctype, rows%depth, rows%samples, rows%interlace, &
+            rows%palette, rows%npal, rows%have_trns, rows%trns, rows%feed)
+    end function rows_work
+
     logical function unfilter_all(raw, img, ctype, depth, samples, interlace, palette, npal, &
-            have_trns, trns) result(ok)
-        !! Undo the row filters of every pass and store the pixels.
-        integer(int8), intent(inout) :: raw(:)
+            have_trns, trns, feed) result(ok)
+        !! Undo the row filters of every pass and store the pixels. raw is
+        !! only read (inflate may still copy from it); with a feed each row is
+        !! waited for until inflate has made it.
+        integer(int8), intent(in) :: raw(:)
         type(image_t), intent(inout) :: img
         integer, intent(in) :: ctype, depth, samples, interlace, palette(4, 0:255), npal
         logical, intent(in) :: have_trns
         integer, intent(in) :: trns(3)
-        integer :: pass, x0, y0, dx, dy, pw, ph, stride, bpp, pos, y, last, npass
+        type(c_ptr), intent(in), optional :: feed
+        integer :: pass, x0, y0, dx, dy, pw, ph, stride, bpp, pos, y, npass
+        integer, allocatable :: prev(:), cur(:), swap(:)
+        integer(int8), allocatable :: row(:)
         ok = .false.
         bpp = max(1, samples * depth / 8)
         pos = 1
@@ -172,39 +274,43 @@ contains
             if (pw <= 0 .or. ph <= 0) cycle
             stride = (pw * samples * depth + 7) / 8
             if (pos - 1 + ph * (stride + 1) > size(raw)) return
-            last = -1
+            ! the row above the first of a pass counts as zeros
+            if (allocated(prev)) deallocate (prev)
+            allocate (prev(stride), source=0)
+            allocate (cur(stride), row(stride))
             do y = 0, ph - 1
-                if (.not. unfilter_row(raw, pos, stride, bpp, last)) return
-                call store_row(raw(pos + 1:pos + stride), img, y0 + y * dy + 1, x0, dx, pw, &
-                    ctype, depth, samples, palette, npal, have_trns, trns)
-                last = pos + 1
+                if (present(feed)) then
+                    if (feed_wait(feed, int(pos + stride, c_long)) < pos + stride) return
+                end if
+                if (.not. unfilter_row(raw, pos, stride, bpp, prev, cur)) return
+                row = int(cur - 256 * (cur / 128), int8)
+                call store_row(row, img, y0 + y * dy + 1, x0, dx, pw, ctype, depth, samples, &
+                    palette, npal, have_trns, trns)
+                call move_alloc(prev, swap)
+                call move_alloc(cur, prev)
+                call move_alloc(swap, cur)
                 pos = pos + stride + 1
             end do
+            deallocate (cur, row)
         end do
         ok = .true.
     end function unfilter_all
 
-    logical function unfilter_row(raw, pos, stride, bpp, prev) result(ok)
-        !! raw(pos) is the filter type, raw(pos+1:pos+stride) the row; prev is
-        !! where the previous row of this pass starts, or -1 for the first row.
-        integer(int8), intent(inout) :: raw(:)
-        integer, intent(in) :: pos, stride, bpp, prev
+    logical function unfilter_row(raw, pos, stride, bpp, up, cur) result(ok)
+        !! raw(pos) is the filter type, raw(pos+1:pos+stride) the row; up the
+        !! row above undone (zeros for the first of a pass); cur this row
+        !! undone, as unsigned values (a call per byte would dominate).
+        integer(int8), intent(in) :: raw(:)
+        integer, intent(in) :: pos, stride, bpp, up(:)
+        integer, intent(out) :: cur(:)
         integer :: i, a, c, p, pa, pb, pc, filter
-        integer, allocatable :: cur(:), up(:)
-        ! whole rows as unsigned values: a call per byte would dominate
         ok = .true.
         filter = iand(int(raw(pos)), 255)
-        if (filter == 0) return
         if (filter > 4) then
             ok = .false.
             return
         end if
         cur = iand(int(raw(pos + 1:pos + stride)), 255)
-        if (prev >= 0) then
-            up = iand(int(raw(prev:prev + stride - 1)), 255)
-        else
-            allocate (up(stride), source=0)
-        end if
         select case (filter)
         case (1)
             do i = bpp + 1, stride
@@ -239,7 +345,6 @@ contains
                 end if
             end do
         end select
-        raw(pos + 1:pos + stride) = int(cur - 256 * (cur / 128), int8)
     end function unfilter_row
 
     subroutine store_row(row, img, y, x0, dx, pw, ctype, depth, samples, palette, npal, &

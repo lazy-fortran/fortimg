@@ -16,4 +16,4 @@ implicit-external = false
 source-form = "free"
 
 [dependencies]
-fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "a15983b82b2f13a4cc8d19c9c7f0ccc08b6010fa" }
+fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "9d014184ba7fec121d24de4fb5f1c406e3504b11" }
