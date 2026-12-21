@@ -2,7 +2,7 @@ module fortimg_png
     !! PNG (ISO/IEC 15948) decoding of every colour type, bit depth and Adam7
     !! interlacing, with chunk CRCs checked, and encoding of 8-bit images.
     !! 16-bit samples are rounded to 8 bits; tRNS becomes an alpha channel.
-    use iso_fortran_env, only: int8, int32
+    use iso_fortran_env, only: int8, int32, int64
     use fortzip, only: zlib_compress, zlib_decompress, crc32, ZIP_OK
     use fortimg_image, only: image_t, IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT, &
         IMG_ERR_UNSUPPORTED
@@ -124,7 +124,8 @@ contains
         if (.not. have_idat) return
         if (ctype == 3 .and. .not. have_plte) return
 
-        call zlib_decompress(idat(1:nidat), raw, k)
+        call zlib_decompress(idat(1:nidat), raw, k, expected=raw_size(width, height, &
+            channels_of(ctype) * depth, interlace))
         if (k /= ZIP_OK) return
 
         samples = channels_of(ctype)
@@ -407,6 +408,29 @@ contains
             out(i) = s8(iand(u8(row(i)) - v, 255))
         end do
     end subroutine filter_row
+
+    pure integer function raw_size(width, height, bits, interlace) result(n)
+        !! The bytes of the filtered rows of every pass (a filter byte each),
+        !! or 0 where it would not fit an integer.
+        integer, intent(in) :: width, height, bits, interlace
+        integer(int64) :: total, pw, ph
+        integer :: pass, npass
+        npass = merge(7, 1, interlace == 1)
+        total = 0
+        do pass = 1, npass
+            if (interlace == 1) then
+                pw = (width - PASS_X0(pass) + PASS_DX(pass) - 1) / PASS_DX(pass)
+                ph = (height - PASS_Y0(pass) + PASS_DY(pass) - 1) / PASS_DY(pass)
+            else
+                pw = width
+                ph = height
+            end if
+            if (pw <= 0 .or. ph <= 0) cycle
+            total = total + ph * ((pw * bits + 7) / 8 + 1)
+        end do
+        n = int(min(total, int(huge(1), int64)))
+        if (total > huge(1)) n = 0
+    end function raw_size
 
     pure logical function valid_depth(ctype, depth)
         integer, intent(in) :: ctype, depth
