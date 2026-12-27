@@ -2,7 +2,7 @@ module fortimg_png
     !! PNG (ISO/IEC 15948) decoding of every colour type, bit depth and Adam7
     !! interlacing, with chunk CRCs checked, and encoding of 8-bit images.
     !! 16-bit samples are rounded to 8 bits; tRNS becomes an alpha channel.
-    use iso_fortran_env, only: int8, int32, int64
+    use iso_fortran_env, only: int8, int64
     use iso_c_binding, only: c_ptr, c_null_ptr, c_int, c_long, c_funptr, c_funloc, c_loc, &
         c_f_pointer, c_associated
     use fortzip, only: zlib_compress, zlib_decompress, crc32, ZIP_OK

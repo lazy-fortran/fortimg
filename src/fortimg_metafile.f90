@@ -7,7 +7,7 @@ module fortimg_metafile
     !! rule at twice the size and averaged down, so edges are smoothed. Text
     !! is drawn by the glyph renderer the application sets with
     !! metafile_set_text (this library opens no fonts), else skipped.
-    use iso_fortran_env, only: int8, int32, int64
+    use iso_fortran_env, only: int8, int64
     use fortimg_image, only: image_t, IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT
     implicit none
     private

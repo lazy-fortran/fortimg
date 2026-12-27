@@ -5,7 +5,7 @@ program test_png
     !! and ancillary chunks. Each decodes to the RGBA the PNG specification
     !! gives for its samples. Damaged files are refused, and fortimg's own
     !! PNGs of generated pictures decode to the same pixels.
-    use iso_fortran_env, only: int8, int32
+    use iso_fortran_env, only: int8
     use fortzip, only: zlib_compress, crc32
     use fortimg
     use test_pictures, only: random_int, picture, u8, s8
