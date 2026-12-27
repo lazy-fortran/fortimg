@@ -2,7 +2,7 @@ module fortimg_jpeg_encode
     !! Baseline JPEG (JFIF) encoder: YCbCr with 4:2:0 or 4:4:4 chroma, or
     !! greyscale; the quantization tables of the JPEG standard (Annex K) scaled
     !! by quality as the IJG library does; the standard Huffman tables.
-    use iso_fortran_env, only: int8, int32
+    use iso_fortran_env, only: int8
     use fortimg_image, only: image_t
     implicit none
     private
