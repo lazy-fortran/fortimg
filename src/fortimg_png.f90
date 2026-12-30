@@ -8,6 +8,7 @@ module fortimg_png
     use fortzip, only: zlib_compress, zlib_decompress, crc32, ZIP_OK
     use fortimg_image, only: image_t, IMG_OK, IMG_ERR_FORMAT, IMG_ERR_CORRUPT, &
         IMG_ERR_UNSUPPORTED
+    use fortimg_feed, only: feed_start, feed_put, feed_close, feed_wait, feed_join
     implicit none
     private
     public :: png_decode, png_encode, is_png
@@ -27,32 +28,6 @@ module fortimg_png
         logical :: have_trns = .false., ok = .false.
         type(image_t) :: img
     end type rows_t
-
-    interface
-        type(c_ptr) function feed_start(work, data, slot) bind(c, name="fortimg_feed_start")
-            import :: c_ptr, c_funptr
-            type(c_funptr), value :: work
-            type(c_ptr), value :: data, slot
-        end function feed_start
-        subroutine feed_put(f, avail) bind(c, name="fortimg_feed_put")
-            import :: c_ptr, c_long
-            type(c_ptr), value :: f
-            integer(c_long), value :: avail
-        end subroutine feed_put
-        subroutine feed_close(f) bind(c, name="fortimg_feed_close")
-            import :: c_ptr
-            type(c_ptr), value :: f
-        end subroutine feed_close
-        integer(c_long) function feed_wait(f, need) bind(c, name="fortimg_feed_wait")
-            import :: c_ptr, c_long
-            type(c_ptr), value :: f
-            integer(c_long), value :: need
-        end function feed_wait
-        subroutine feed_join(f) bind(c, name="fortimg_feed_join")
-            import :: c_ptr
-            type(c_ptr), value :: f
-        end subroutine feed_join
-    end interface
 
 contains
 

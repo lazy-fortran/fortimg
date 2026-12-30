@@ -17,3 +17,10 @@ source-form = "free"
 
 [dependencies]
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "afb5e2454cfc8810fcd5f9437928fb54b84c4e69" }
+
+[preprocess]
+cpp.suffixes = ["F90"]
+
+[features]
+# For FortOS, which has no threads: --features fortos
+fortos.preprocess.cpp.macros = ["FORTIMG_FORTOS"]
