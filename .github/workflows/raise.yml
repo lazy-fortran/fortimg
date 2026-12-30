@@ -1,0 +1,15 @@
+# Raises the dependencies of this organisation to their newest commits if the
+# tests pass: github.com/lazy-fortran/fo, raise-pins.yml.
+name: raise
+on:
+  schedule:
+    - cron: '1,16,31,46 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+jobs:
+  raise:
+    uses: lazy-fortran/fo/.github/workflows/raise-pins.yml@main

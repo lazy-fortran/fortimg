@@ -24,3 +24,6 @@ cpp.suffixes = ["F90"]
 [features]
 # For FortOS, which has no threads: --features fortos
 fortos.preprocess.cpp.macros = ["FORTIMG_FORTOS"]
+
+[extra.fo]
+raise-pins = true
